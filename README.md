@@ -49,17 +49,19 @@ The project contains two different implementations. Each version has its own app
 
 The original implementation of the simulation.
 
-This version includes the main horror experience and an additional fictional command prompt sequence involving a Windows User Account Control (UAC) prompt.
+This version focuses on the main audiovisual horror experience, including animation, narration, Windows sounds, visual glitches, fake error windows, cursor effects, and the simulated BSOD.
 
-The command prompt sequence is part of the visual presentation and does not actually destroy or modify System32.
+It also opens File Explorer to display the actual System32 folder without modifying its contents.
+
+This version does not include an elevated Command Prompt sequence or an Administrator permission request.
 
 ### Version 2 - Updated Implementation
 
-An updated implementation with a revised presentation and no elevated command prompt sequence.
+An updated implementation that introduces an additional fictional command prompt sequence involving Windows User Account Control (UAC).
 
-This version focuses on the audiovisual experience, including animation, narration, Windows sounds, visual glitches, fake error windows, cursor effects, and the simulated BSOD.
+At the end of the simulation, this version requests Administrator permission through UAC and, if permission is granted, opens an elevated Command Prompt window displaying a fictional system destruction message.
 
-It also opens File Explorer to display the actual System32 folder without modifying its contents.
+The command prompt sequence is part of the visual presentation and does not actually destroy or modify System32.
 
 ## Safety & Disclaimer
 
