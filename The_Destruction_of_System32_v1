@@ -1,0 +1,934 @@
+"""THE DESTRUCTION OF SYSTEM32 — harmless Windows audiovisual horror simulation.
+
+Windows 10/11 + Python 3.10+.
+Optional narration/window targeting:
+    py -m pip install pyttsx3 pywinauto
+
+SAFETY DESIGN:
+- Opens File Explorer at the real C:\\Windows folder to show the real System32 folder icon.
+- Uses two borderless transparent overlays: one for the unchanged character, one for effects.
+- Never deletes, edits, renames, or writes to System32 or any other user/system file.
+- Never edits the registry, startup settings, services, or scheduled tasks.
+- Never crashes or restarts Windows and never persists after this process exits.
+- Reads only the cursor position for the visual X-trail; does not move the real cursor.
+- ESC is the ONLY keyboard control and closes the entire simulation at any time.
+- There are NO on-screen buttons and no pause/mute/intensity controls.
+
+All destruction/error/BSOD language is fictional display text only.
+"""
+
+import ctypes
+import math
+import os
+import random
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from ctypes import wintypes
+
+if sys.platform != "win32":
+    raise SystemExit("THE DESTRUCTION OF SYSTEM32 is designed for Windows 10/11 only.")
+
+import winsound
+
+try:
+    import pyttsx3
+except ImportError:
+    pyttsx3 = None
+
+try:
+    from pywinauto import Desktop
+except ImportError:
+    Desktop = None
+
+# -----------------------------------------------------------------------------
+# Configuration
+# -----------------------------------------------------------------------------
+
+WINDOWS = Path(os.environ.get("WINDIR", r"C:\Windows"))
+MEDIA = WINDOWS / "Media"
+TRANSPARENT = "#010101"
+BLUE_SCREEN = "#0078D7"
+VK_ESCAPE = 0x1B
+
+SOUNDS = (
+    "Windows Hardware Insert.wav",
+    "Windows Error.wav",
+    "Windows Hardware Remove.wav",
+    "Windows Critical Stop.wav",
+)
+
+FIRST = (
+    "HELLO! MY NAME IS Sweet Trojan. "
+    "I LIKE YOUR SYSTEM32 SO MUCH, AND I'M HERE TO GIVE IT A HUG."
+)
+SECOND = (
+    "DON'T WORRY, DEAR SYSTEM32. "
+    "I PROMISE IT WON'T HURT, AND IT'LL BE OVER VERY QUICKLY."
+)
+FINAL = (
+    "I WAS WATCHING YOU. I AM WATCHING YOU. "
+    "AND I WILL WATCH YOU FOREVER. "
+    "YOU SHOULDN'T HAVE OPENED THIS APPLICATION."
+)
+FINAL_WARNING = "You thought that was all, but there's still one thing left."
+ACTIVATION_TEXT = "THE DESTRUCTION OF SYSTEM32 HAS BEEN ACTIVATED"
+
+user32 = ctypes.windll.user32
+
+
+def is_escape_down():
+    """Check only ESC globally so it remains an emergency exit over the overlay."""
+    try:
+        return bool(user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+    except Exception:
+        return False
+
+
+class TheDestructionOfSystem32:
+    def __init__(self):
+        self.stop_event = threading.Event()
+        self.voice_done = threading.Event()
+        self.voice_done.set()
+        self.windows_sounds_done = threading.Event()
+        self.windows_sounds_done.set()
+        self.apocalypse_sound_stop = threading.Event()
+        self.apocalypse_sound_stop.set()
+
+        self.engine = None
+        self.speech_token = 0
+        self.sound_worker = None
+        self.apocalypse_sound_worker = None
+        self.locate_attempts = 0
+        self.progress_item = None
+        self.bsod_progress = -1
+        self.rng = random.Random()
+
+        self.root = tk.Tk()
+        self.root.title("THE DESTRUCTION OF SYSTEM32 — Simulation")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.configure(bg=TRANSPARENT)
+
+        self.w = self.root.winfo_screenwidth()
+        self.h = self.root.winfo_screenheight()
+        self.root.geometry(f"{self.w}x{self.h}+0+0")
+
+        try:
+            self.root.attributes("-transparentcolor", TRANSPARENT)
+        except tk.TclError as exc:
+            self.root.destroy()
+            raise SystemExit(
+                "This Windows/Tk build does not support transparentcolor overlays."
+            ) from exc
+
+        self.canvas = tk.Canvas(
+            self.root,
+            width=self.w,
+            height=self.h,
+            bg=TRANSPARENT,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.canvas.pack(fill="both", expand=True)
+
+        # Separate transparent full-screen layer for Sweet Trojan.
+        self.pet_root = tk.Toplevel(self.root)
+        self.pet_root.overrideredirect(True)
+        self.pet_root.attributes("-topmost", True)
+        self.pet_root.configure(bg=TRANSPARENT)
+        self.pet_root.geometry(f"{self.w}x{self.h}+0+0")
+        try:
+            self.pet_root.attributes("-transparentcolor", TRANSPARENT)
+        except tk.TclError as exc:
+            self.root.destroy()
+            self.pet_root.destroy()
+            raise SystemExit(
+                "This Windows/Tk build does not support transparentcolor overlays."
+            ) from exc
+
+        self.pet_canvas = tk.Canvas(
+            self.pet_root,
+            width=self.w,
+            height=self.h,
+            bg=TRANSPARENT,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.pet_canvas.pack(fill="both", expand=True)
+
+        # Make both layers click-through and prevent them from taking focus.
+        self.root.bind_all("<Escape>", self.close)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.pet_root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.update_idletasks()
+        self.pet_root.update_idletasks()
+        self.make_click_through(self.root)
+        self.make_click_through(self.pet_root)
+        self.pet_root.lift()
+
+        self.x = min(130, self.w * 0.12)
+        self.y = self.h * 0.50
+        self.target = (self.w * 0.57, self.h * 0.49)
+
+        self.trail = []
+        self.error_cards = []
+        self.last_error = 0.0
+        self.start_time = time.monotonic()
+        self.scene_start = self.start_time
+        self.scene = "appear"
+
+        self.root.after(45, self.poll_escape)
+        # Open Explorer at C:\Windows, then find the actual System32 icon.
+        self.root.after(150, self.open_windows_folder)
+        self.root.after(16, self.tick)
+
+    # -------------------------------------------------------------------------
+    # Overlay window helpers and emergency exit
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def make_click_through(window):
+        """Allow mouse clicks to pass through the transparent visual layers."""
+        try:
+            user32_local = ctypes.windll.user32
+            hwnd = wintypes.HWND(window.winfo_id())
+            GWL_EXSTYLE = -20
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_NOACTIVATE = 0x08000000
+            get_long = getattr(user32_local, "GetWindowLongPtrW", None)
+            set_long = getattr(user32_local, "SetWindowLongPtrW", None)
+            if get_long is None:
+                get_long = user32_local.GetWindowLongW
+                set_long = user32_local.SetWindowLongW
+            get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+            get_long.restype = ctypes.c_ssize_t
+            set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            set_long.restype = ctypes.c_ssize_t
+            style = get_long(hwnd, GWL_EXSTYLE)
+            set_long(
+                hwnd,
+                GWL_EXSTYLE,
+                style | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            )
+        except Exception:
+            # The visuals still work if a Windows build rejects these style flags.
+            pass
+
+    def close(self, event=None):
+        if self.stop_event.is_set():
+            return
+
+        self.stop_event.set()
+        self.speech_token += 1
+        self.apocalypse_sound_stop.set()
+
+        try:
+            if self.engine is not None:
+                self.engine.stop()
+        except Exception:
+            pass
+
+        try:
+            winsound.PlaySound(None, winsound.SND_PURGE)
+        except Exception:
+            try:
+                winsound.PlaySound(None, 0)
+            except Exception:
+                pass
+
+        for window in (self.pet_root, self.root):
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def poll_escape(self):
+        if self.stop_event.is_set():
+            return
+        if is_escape_down():
+            self.close()
+            return
+        self.root.after(35, self.poll_escape)
+
+    # -------------------------------------------------------------------------
+    # Locate the REAL System32 folder in File Explorer (read-only UI targeting)
+    # -------------------------------------------------------------------------
+
+    def open_windows_folder(self):
+        """Open Explorer at the Windows folder so the real System32 folder is visible."""
+        if self.stop_event.is_set():
+            return
+        try:
+            subprocess.Popen(["explorer.exe", str(WINDOWS)], shell=False)
+        except (OSError, RuntimeError):
+            # Keep the simulation usable; the fallback target remains available.
+            pass
+
+        # Give Explorer time to create its window and populate the folder list.
+        self.root.after(1400, self.locate_system32_icon)
+
+    def locate_system32_icon(self):
+        """Read the visible System32 folder item's position without clicking it."""
+        if self.stop_event.is_set() or Desktop is None:
+            return
+        threading.Thread(
+            target=self._locate_system32_icon_worker,
+            daemon=True,
+            name="System32IconLocator",
+        ).start()
+
+    def _locate_system32_icon_worker(self):
+        # UI Automation only reads window names and item rectangles.
+        # It never clicks, opens, renames, deletes, or edits the real folder.
+        for _ in range(12):
+            if self.stop_event.is_set():
+                return
+            found = False
+            try:
+                for window in Desktop(backend="uia").windows():
+                    if self.stop_event.is_set():
+                        return
+                    try:
+                        if window.class_name() != "CabinetWClass":
+                            continue
+                        for item in window.descendants(control_type="ListItem"):
+                            try:
+                                if item.window_text().strip().casefold() != "system32":
+                                    continue
+                                rect = item.rectangle()
+                                cx = (rect.left + rect.right) / 2
+                                cy = (rect.top + rect.bottom) / 2
+                                if 0 <= cx < self.w and 0 <= cy < self.h:
+                                    # Publish the target point; do not call Tk
+                                    # from this worker thread.
+                                    self.target = (cx, cy)
+                                    found = True
+                                    break
+                            except Exception:
+                                continue
+                        if found:
+                            return
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            if found or self.stop_event.wait(0.45):
+                return
+
+    # -------------------------------------------------------------------------
+    # Narration
+    # -------------------------------------------------------------------------
+
+    def speak(self, words, evil=False):
+        self.voice_done.clear()
+        self.speech_token += 1
+        token = self.speech_token
+
+        if pyttsx3 is None:
+            # The visual sequence still runs if optional speech support is absent.
+            self.voice_done.set()
+            return
+
+        def worker():
+            engine = None
+            try:
+                if self.stop_event.is_set() or token != self.speech_token:
+                    return
+                engine = pyttsx3.init()
+                self.engine = engine
+
+                try:
+                    voices = engine.getProperty("voices") or []
+                    keys = ("david", "mark", "guy", "male") if evil else (
+                        "zira", "hazel", "aria", "female", "samantha"
+                    )
+                    for voice in voices:
+                        identity = (
+                            str(getattr(voice, "name", "")) + " " +
+                            str(getattr(voice, "id", ""))
+                        ).casefold()
+                        if any(key in identity for key in keys):
+                            engine.setProperty("voice", voice.id)
+                            break
+                except Exception:
+                    pass
+
+                engine.setProperty("rate", 103 if evil else 172)
+                engine.setProperty("volume", 1.0)
+                if not self.stop_event.is_set() and token == self.speech_token:
+                    engine.say(words)
+                    engine.runAndWait()
+            except Exception:
+                # Speech failure never prevents ESC or the rest of the simulation.
+                pass
+            finally:
+                if self.engine is engine:
+                    self.engine = None
+                self.voice_done.set()
+
+        threading.Thread(
+            target=worker,
+            daemon=True,
+            name="DestructionSimulationVoice",
+        ).start()
+
+    # -------------------------------------------------------------------------
+    # Windows error sounds (played sequentially, not layered over one another)
+    # -------------------------------------------------------------------------
+
+    def start_windows_sounds(self):
+        self.windows_sounds_done.clear()
+
+        def worker():
+            try:
+                for _ in range(2):
+                    for filename in SOUNDS:
+                        if self.stop_event.wait(0.12):
+                            return
+                        path = MEDIA / filename
+                        if not path.is_file():
+                            continue
+                        try:
+                            winsound.PlaySound(
+                                str(path),
+                                winsound.SND_FILENAME
+                                | winsound.SND_SYNC
+                                | winsound.SND_NODEFAULT,
+                            )
+                        except (RuntimeError, OSError):
+                            pass
+            finally:
+                self.windows_sounds_done.set()
+
+        self.sound_worker = threading.Thread(
+            target=worker,
+            daemon=True,
+            name="DestructionSimulationWindowsSounds",
+        )
+        self.sound_worker.start()
+
+    def start_apocalypse_beeps(self):
+        self.apocalypse_sound_stop.clear()
+
+        def worker():
+            while (
+                not self.stop_event.is_set()
+                and not self.apocalypse_sound_stop.is_set()
+            ):
+                try:
+                    winsound.Beep(
+                        self.rng.randint(260, 1850),
+                        self.rng.randint(35, 85),
+                    )
+                except (RuntimeError, OSError):
+                    break
+                if self.stop_event.wait(0.10) or self.apocalypse_sound_stop.is_set():
+                    break
+
+        self.apocalypse_sound_worker = threading.Thread(
+            target=worker,
+            daemon=True,
+            name="DestructionSimulationGlitchAudio",
+        )
+        self.apocalypse_sound_worker.start()
+
+    # -------------------------------------------------------------------------
+    # Scene director
+    # -------------------------------------------------------------------------
+
+    def set_scene(self, scene):
+        if self.stop_event.is_set():
+            return
+
+        if self.scene == "apocalypse_glitch":
+            self.apocalypse_sound_stop.set()
+
+        self.scene = scene
+        self.scene_start = time.monotonic()
+        self.canvas.delete("all")
+        self.pet_canvas.delete("all")
+
+        if scene != "bsod":
+            self.canvas.configure(bg=TRANSPARENT)
+            self.root.configure(bg=TRANSPARENT)
+            try:
+                self.pet_root.deiconify()
+                self.pet_root.lift()
+            except tk.TclError:
+                pass
+
+        if scene == "first":
+            self.speak(FIRST)
+        elif scene == "second":
+            self.speak(SECOND)
+        elif scene == "final":
+            self.speak(FINAL, evil=True)
+        elif scene == "glitch_sounds":
+            self.start_windows_sounds()
+        elif scene == "final_warning":
+            self.speak(FINAL_WARNING, evil=True)
+        elif scene == "activation_text":
+            pass
+        elif scene == "apocalypse_glitch":
+            self.start_apocalypse_beeps()
+        elif scene == "bsod":
+            self.bsod_progress = -1
+            self.progress_item = None
+            # Hide the character for the fake blue-screen scene.
+            try:
+                self.pet_root.withdraw()
+            except tk.TclError:
+                pass
+            self.canvas.configure(bg=TRANSPARENT)
+            self.root.configure(bg=TRANSPARENT)
+        elif scene == "end":
+            self.close()
+
+    @staticmethod
+    def ease(t):
+        t = max(0.0, min(1.0, t))
+        return t * t * (3.0 - 2.0 * t)
+
+    # -------------------------------------------------------------------------
+    # Sweet Trojan character
+    # -------------------------------------------------------------------------
+
+    def draw_character(self, elapsed, evil=0.0, walking=False, hugging=False):
+        c = self.pet_canvas
+        c.delete("character")
+        t = elapsed
+        phase = t * 10 if walking else t * 2.1
+        stride = math.sin(phase) if walking else 0.0
+        bounce = abs(math.sin(phase)) * 4 if walking else math.sin(phase) * 1.2
+        squash = abs(stride) * 2 if walking else math.sin(phase) * 0.7
+        x, y = self.x, self.y + bounce
+        radius = 47
+        evil = max(0.0, min(1.0, evil))
+
+        base = (255, 213, 42)
+        dark = (139, 32, 24)
+        color = "#%02x%02x%02x" % tuple(
+            round(a + (b - a) * evil) for a, b in zip(base, dark)
+        )
+
+        left_arm = -11 if hugging else -15 + stride * 8
+        right_arm = 11 if hugging else 15 - stride * 8
+        for side, dy in ((-1, left_arm), (1, right_arm)):
+            hand_x = x + side * (49 if hugging else 60)
+            c.create_line(
+                x + side * 38, y + 8, hand_x, y + dy,
+                fill=color, width=15, capstyle=tk.ROUND, tags="character"
+            )
+            c.create_oval(
+                hand_x - 6, y + dy - 6, hand_x + 6, y + dy + 6,
+                fill=color, outline="", tags="character"
+            )
+
+        for side in (-1, 1):
+            foot_x = x + side * 21 + stride * side * 8
+            c.create_line(
+                x + side * 20, y + 36, foot_x, y + 52 - abs(stride) * 3,
+                fill="#252323", width=15, capstyle=tk.ROUND, tags="character"
+            )
+
+        c.create_oval(
+            x - radius - squash, y - radius * 0.96,
+            x + radius + squash, y + radius * 0.96,
+            fill=color, outline="#27201b", width=3, tags="character"
+        )
+
+        tilt = math.sin(t * 0.65) * 2 if evil < 0.4 else 4 * evil
+        blink = (t % 4.7) > 4.60 and evil < 0.7
+        eye_y = y - 12 + tilt
+        for side in (-1, 1):
+            ex = x + side * 19
+            if blink:
+                c.create_line(
+                    ex - 10, eye_y, ex + 10, eye_y,
+                    fill="#151515", width=3, tags="character"
+                )
+            else:
+                c.create_oval(
+                    ex - 13, eye_y - 13, ex + 13, eye_y + 13,
+                    fill="white" if evil < 0.35 else "#101010",
+                    outline="#171717", width=2, tags="character"
+                )
+                look = math.sin(t * 0.8) * 2 if evil < 0.5 else 0
+                c.create_oval(
+                    ex - 5 + look, eye_y - 4, ex + 5 + look, eye_y + 6,
+                    fill="#101010" if evil < 0.35 else "#d80e18",
+                    outline="", tags="character"
+                )
+                if evil < 0.7:
+                    c.create_oval(
+                        ex - 5, eye_y - 8, ex - 1, eye_y - 4,
+                        fill="white", outline="", tags="character"
+                    )
+
+        if evil < 0.25:
+            c.create_arc(
+                x - 13, y + 7, x + 13, y + 25,
+                start=200, extent=140, style="arc",
+                outline="#27201b", width=3, tags="character"
+            )
+        else:
+            c.create_line(
+                x - 19, y + 18, x - 5, y + 21 + evil * 3,
+                x + 12, y + 18, x + 23, y + 13 - evil * 3,
+                smooth=True, fill="#180e0e", width=3 + evil, tags="character"
+            )
+
+        if evil > 0.35:
+            for _ in range(int(evil * 9)):
+                dx = self.rng.randint(-66, 66)
+                dy = self.rng.randint(-55, 55)
+                c.create_rectangle(
+                    x + dx, y + dy,
+                    x + dx + self.rng.randint(2, 9),
+                    y + dy + self.rng.randint(1, 4),
+                    fill=self.rng.choice(("#220909", "#9c101c", "#e2b329")),
+                    outline="", tags="character"
+                )
+
+    # -------------------------------------------------------------------------
+    # AEGIS visual apocalypse — all effects are drawn on the separate overlay.
+    # -------------------------------------------------------------------------
+
+    def draw_tunnel(self, now):
+        c = self.canvas
+        cx = self.w // 2 + int(math.sin(now * 1.8) * self.w * 0.06)
+        cy = self.h // 2 + int(math.cos(now * 1.4) * self.h * 0.05)
+        layers = 15
+        palette = ["#ff245a", "#19e6ef", "#b52bff", "#ffd12a"]
+        for i in range(layers):
+            scale = 1.0 - i * 0.058
+            if scale <= 0.08:
+                break
+            half_w = int(self.w * 0.48 * scale)
+            half_h = int(self.h * 0.44 * scale)
+            jitter = int(math.sin(now * 5 + i) * 21)
+            color = palette[(i + int(now * 5)) % len(palette)]
+            c.create_rectangle(
+                cx - half_w + jitter, cy - half_h,
+                cx + half_w + jitter, cy + half_h,
+                outline=color, width=1 + (i % 3), tags="fx"
+            )
+            if i % 2 == 0 and scale > 0.28:
+                c.create_text(
+                    cx - half_w + 12 + jitter, cy - half_h + 12,
+                    anchor="nw", text="SYSTEM ERROR // SYSTEM32",
+                    fill=color, font=("Consolas", max(7, int(8 * scale)), "bold"),
+                    tags="fx"
+                )
+
+    def draw_apocalypse_glitch(self):
+        c = self.canvas
+        now = time.monotonic()
+        c.delete("fx")
+        self.draw_tunnel(now)
+
+        # RGB-style streaks and horizontal distortion.
+        for _ in range(66):
+            x = self.rng.randrange(max(1, self.w))
+            y = self.rng.randrange(max(1, self.h))
+            width = self.rng.randrange(12, max(13, min(self.w // 2, 460)))
+            height = self.rng.randrange(2, 18)
+            color = self.rng.choice((
+                "#ff245a", "#19e6ef", "#b52bff", "#ffd12a", "#f5f5ff", "#48ff7a"
+            ))
+            c.create_rectangle(
+                x, y, min(self.w, x + width), min(self.h, y + height),
+                fill=color, outline="", tags="fx"
+            )
+
+        for _ in range(7):
+            y = self.rng.randrange(max(1, self.h))
+            offset = self.rng.randint(-100, 100)
+            c.create_line(
+                offset, y, self.w + offset, y + self.rng.randint(-4, 4),
+                fill=self.rng.choice(("#ff245a", "#19e6ef", "#b52bff")),
+                width=self.rng.randint(2, 5), tags="fx"
+            )
+
+        # Fake error windows, drawn only on this canvas.
+        if now - self.last_error > 0.30:
+            self.last_error = now
+            card_w, card_h = 250, 76
+            max_x = max(31, self.w - card_w - 10)
+            max_y = max(46, self.h - card_h - 10)
+            self.error_cards.append((
+                self.rng.randint(10, max_x), self.rng.randint(45, max_y), now,
+                self.rng.choice((
+                    "SYSTEM ERROR", "GLITCH.EXE", "DISPLAY_FAULT",
+                    "UNKNOWN_EXCEPTION"
+                ))
+            ))
+        self.error_cards = [
+            card for card in self.error_cards if now - card[2] < 2.6
+        ]
+        for ex, ey, born, title in self.error_cards[-6:]:
+            c.create_rectangle(
+                ex, ey, ex + 250, ey + 76,
+                fill="#161622", outline="#ff3155", width=2, tags="fx"
+            )
+            c.create_rectangle(
+                ex, ey, ex + 250, ey + 20,
+                fill="#6b1026", outline="", tags="fx"
+            )
+            c.create_text(
+                ex + 8, ey + 10, anchor="w", text=title,
+                fill="#ffffff", font=("Consolas", 9, "bold"), tags="fx"
+            )
+            c.create_text(
+                ex + 10, ey + 39, anchor="w",
+                text="A visual fault was detected.",
+                fill="#ffb9c7", font=("Consolas", 9), tags="fx"
+            )
+            c.create_text(
+                ex + 235, ey + 10, text="×", fill="#ffffff",
+                font=("Arial", 12, "bold"), tags="fx"
+            )
+
+        # Red X trail follows the real cursor position but never moves it.
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        point = POINT()
+        try:
+            if user32.GetCursorPos(ctypes.byref(point)):
+                cx = max(0, min(self.w, point.x + self.rng.randint(-12, 12)))
+                cy = max(0, min(self.h, point.y + self.rng.randint(-12, 12)))
+                self.trail.append((cx, cy, now))
+        except Exception:
+            pass
+
+        self.trail = [item for item in self.trail if now - item[2] < 0.75]
+        for tx, ty, born in self.trail:
+            age = now - born
+            size = max(2, int(13 * (1 - age / 0.75)))
+            c.create_line(
+                tx - size, ty - size, tx + size, ty + size,
+                fill="#ff263d", width=2, tags="fx"
+            )
+            c.create_line(
+                tx + size, ty - size, tx - size, ty + size,
+                fill="#ff263d", width=2, tags="fx"
+            )
+
+    # -------------------------------------------------------------------------
+    # Blood-red activation title
+    # -------------------------------------------------------------------------
+
+    def draw_activation_title(self, elapsed):
+        c = self.canvas
+        c.delete("activation")
+        pulse = 0.5 + 0.5 * math.sin(elapsed * 10)
+        shake_x = self.rng.randint(-4, 4) if pulse > 0.65 else 0
+        shake_y = self.rng.randint(-2, 2) if pulse > 0.72 else 0
+        font_size = max(24, min(52, int(self.h * 0.043)))
+        text = ACTIVATION_TEXT
+        x = self.w // 2 + shake_x
+        y = self.h // 2 + shake_y
+        common = dict(
+            text=text, width=int(self.w * 0.92), justify="center",
+            font=("Impact", font_size, "bold"), tags="activation"
+        )
+        c.create_text(x + 3, y + 4, fill="#070000", **common)
+        c.create_text(x, y + 2, fill="#6d000c", **common)
+        c.create_text(
+            x, y, fill="#ff142f" if pulse > 0.25 else "#a40012", **common
+        )
+
+        # Tiny red scan fragments give the message a glitch appearance.
+        for _ in range(5):
+            yy = self.h // 2 + self.rng.randint(-40, 40)
+            xx = self.rng.randint(0, max(1, self.w - 90))
+            c.create_rectangle(
+                xx, yy, xx + self.rng.randint(12, 75),
+                yy + self.rng.randint(1, 3),
+                fill=self.rng.choice(("#ff263d", "#8f0010", "#d50020")),
+                outline="", tags="activation"
+            )
+
+    # -------------------------------------------------------------------------
+    # Fake BSOD from Sweet Trojan (visual only)
+    # -------------------------------------------------------------------------
+
+    def draw_bsod(self, elapsed):
+        c = self.canvas
+        if self.bsod_progress < 0:
+            c.delete("all")
+            c.configure(bg=TRANSPARENT)
+            # Opaque blue is an ordinary canvas drawing, not a real BSOD.
+            c.create_rectangle(
+                0, 0, self.w, self.h,
+                fill=BLUE_SCREEN, outline="", tags="bsod"
+            )
+            left = int(self.w * 0.12)
+            c.create_text(
+                left, int(self.h * 0.17), text=":(", fill="white",
+                font=("Segoe UI Light", max(42, int(self.h * 0.10))),
+                anchor="nw", tags="bsod"
+            )
+            c.create_text(
+                left, int(self.h * 0.39),
+                text=(
+                    "Your PC ran into a problem and needs to restart. "
+                    "We're just collecting some error info, and then "
+                    "we'll restart for you."
+                ),
+                fill="white",
+                font=("Segoe UI", max(16, int(self.h * 0.026))),
+                anchor="nw", width=self.w * 0.74, tags="bsod"
+            )
+            self.progress_item = c.create_text(
+                left, int(self.h * 0.59), text="0% complete", fill="white",
+                font=("Segoe UI", max(16, int(self.h * 0.026))),
+                anchor="nw", tags="bsod"
+            )
+            c.create_text(
+                left, int(self.h * 0.74),
+                text=(
+                    "For more information about this issue and possible fixes, visit\n"
+                    "https://www.windows.com/stopcode\n\n"
+                    "Stop code: SYSTEM32_HAUNTED  [SIMULATION]"
+                ),
+                fill="white",
+                font=("Segoe UI", max(11, int(self.h * 0.017))),
+                anchor="nw", tags="bsod"
+            )
+
+            # Decorative QR-like squares; not a real QR destination.
+            cell = max(3, int(min(self.w, self.h) * 0.004))
+            qx = int(self.w * 0.12)
+            qy = int(self.h * 0.86)
+            qr = random.Random(3202)
+            for yy in range(21):
+                for xx in range(21):
+                    finder = (
+                        (xx < 7 and yy < 7)
+                        or (xx >= 14 and yy < 7)
+                        or (xx < 7 and yy >= 14)
+                    )
+                    if finder:
+                        lx, ly = xx % 14, yy % 14
+                        mark = (
+                            lx in (0, 6) or ly in (0, 6)
+                            or (2 <= lx <= 4 and 2 <= ly <= 4)
+                        )
+                    else:
+                        mark = qr.random() > 0.48
+                    if mark:
+                        c.create_rectangle(
+                            qx + xx * cell, qy + yy * cell,
+                            qx + (xx + 1) * cell, qy + (yy + 1) * cell,
+                            fill="white", outline="", tags="bsod"
+                        )
+            self.bsod_progress = 0
+
+        percent = min(100, max(0, int(elapsed / 15.0 * 100)))
+        if percent != self.bsod_progress:
+            self.bsod_progress = percent
+            if self.progress_item is not None:
+                c.itemconfigure(
+                    self.progress_item, text=f"{percent}% complete"
+                )
+
+    # -------------------------------------------------------------------------
+    # Main timeline
+    # -------------------------------------------------------------------------
+
+    def tick(self):
+        if self.stop_event.is_set():
+            return
+
+        now = time.monotonic()
+        elapsed = now - self.scene_start
+        scene = self.scene
+
+        if scene == "appear":
+            self.draw_character(now - self.start_time)
+            if elapsed >= 1.1:
+                self.set_scene("first")
+
+        elif scene == "first":
+            self.draw_character(now - self.start_time)
+            if self.voice_done.is_set() and elapsed >= 3.0:
+                self.set_scene("walk")
+
+        elif scene == "walk":
+            amount = self.ease(elapsed / 3.2)
+            self.x = 130 + (self.target[0] - 130) * amount
+            self.y = self.h * 0.50 + (self.target[1] - self.h * 0.50) * amount
+            self.draw_character(now - self.start_time, walking=True)
+            if elapsed >= 3.2:
+                self.set_scene("hug")
+
+        elif scene == "hug":
+            self.draw_character(now - self.start_time, hugging=True)
+            if elapsed >= 2.2:
+                self.set_scene("second")
+
+        elif scene == "second":
+            self.draw_character(now - self.start_time, hugging=True)
+            if self.voice_done.is_set() and elapsed >= 2.8:
+                self.set_scene("suspicious")
+
+        elif scene == "suspicious":
+            self.draw_character(
+                now - self.start_time, evil=self.ease(elapsed / 4.0) * 0.65
+            )
+            if elapsed >= 4.0:
+                self.set_scene("final")
+
+        elif scene == "final":
+            self.draw_character(
+                now - self.start_time,
+                evil=0.65 + self.ease(elapsed / 3.0) * 0.35
+            )
+            if self.voice_done.is_set() and elapsed >= 3.5:
+                self.set_scene("glitch_sounds")
+
+        elif scene == "glitch_sounds":
+            self.draw_character(now - self.start_time, evil=1.0)
+            if self.windows_sounds_done.is_set() and elapsed >= 2.6:
+                self.set_scene("final_warning")
+
+        elif scene == "final_warning":
+            self.draw_character(now - self.start_time, evil=1.0)
+            if self.voice_done.is_set() and elapsed >= 2.0:
+                self.set_scene("activation_text")
+
+        elif scene == "activation_text":
+            self.draw_activation_title(elapsed)
+            if elapsed >= 3.0:
+                self.trail.clear()
+                self.error_cards.clear()
+                self.last_error = 0.0
+                self.set_scene("apocalypse_glitch")
+
+        elif scene == "apocalypse_glitch":
+            self.draw_apocalypse_glitch()
+            if elapsed >= 8.0:
+                self.set_scene("bsod")
+
+        elif scene == "bsod":
+            self.draw_bsod(elapsed)
+            if elapsed >= 15.0:
+                self.set_scene("end")
+                return
+
+        if not self.stop_event.is_set():
+            self.root.after(16, self.tick)
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    TheDestructionOfSystem32().run()
